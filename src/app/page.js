@@ -21,6 +21,50 @@ const LoginButton = ({ onClick, href, children }) => (
   </button>
 );
 
+// Flip to false to restore the spinner-only overlay and fetch() upload.
+const UPLOAD_PROGRESS_ENABLED = true;
+
+function postFormData(targetUrl, formData, requestHeaders, onProgress) {
+  if (!UPLOAD_PROGRESS_ENABLED) {
+    return fetch(targetUrl, {
+      method: 'POST',
+      body: formData,
+      headers: requestHeaders,
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', targetUrl);
+    Object.entries(requestHeaders || {}).forEach(([key, value]) => {
+      try {
+        xhr.setRequestHeader(key, value);
+      } catch {
+        // Browsers reject forbidden headers such as User-Agent. fetch() drops them too.
+      }
+    });
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) {
+        onProgress(event.loaded, event.total);
+      }
+    };
+    xhr.onload = () => {
+      const responseText = xhr.responseText;
+      if (onProgress) {
+        onProgress(1, 1);
+      }
+      resolve({
+        ok: xhr.status >= 200 && xhr.status < 300,
+        status: xhr.status,
+        json: () => Promise.resolve().then(() => JSON.parse(responseText)),
+      });
+    };
+    xhr.onerror = () => reject(new Error('network'));
+    xhr.onabort = () => reject(new Error('abort'));
+    xhr.send(formData);
+  });
+}
+
 
 export default function Home() {
   const [selectedFiles, setSelectedFiles] = useState([]);
@@ -29,6 +73,10 @@ export default function Home() {
   const [selectedImage, setSelectedImage] = useState(null); // 添加状态用于跟踪选中的放大图片
   const [activeTab, setActiveTab] = useState('preview');
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadFileIndex, setUploadFileIndex] = useState(0);
+  const [uploadFileTotal, setUploadFileTotal] = useState(0);
+  const [uploadFileName, setUploadFileName] = useState('');
   const [IP, setIP] = useState('');
   const [Total, setTotal] = useState('?');
   const [selectedOption, setSelectedOption] = useState('tgchannel'); // 初始选择第一个选项
@@ -151,21 +199,28 @@ export default function Home() {
 
 
   const handleUpload = async (file = null) => {
-    setUploading(true);
-
     const filesToUpload = file ? [file] : selectedFiles;
 
     if (filesToUpload.length === 0) {
       toast.error('请选择要上传的文件');
-      setUploading(false);
       return;
     }
+
+    setUploading(true);
+    setUploadProgress(0);
+    setUploadFileIndex(1);
+    setUploadFileTotal(filesToUpload.length);
+    setUploadFileName(filesToUpload[0]?.name || '');
 
     const formFieldName = selectedOption === "tencent" ? "media" : "file";
     let successCount = 0;
 
     try {
-      for (const file of filesToUpload) {
+      for (let index = 0; index < filesToUpload.length; index++) {
+        const file = filesToUpload[index];
+        setUploadFileIndex(index + 1);
+        setUploadFileName(file.name || '');
+        setUploadProgress(0);
         const formData = new FormData();
 
         formData.append(formFieldName, file);
@@ -176,10 +231,9 @@ export default function Home() {
             : `/api/${selectedOption}`;
 
           // const response = await fetch("https://img.131213.xyz/api/tencent", {
-          const response = await fetch(targetUrl, {
-            method: 'POST',
-            body: formData,
-            headers: headers
+          const response = await postFormData(targetUrl, formData, headers, (loaded, total) => {
+            if (!total) return;
+            setUploadProgress(Math.round((loaded / total) * 100));
           });
 
           if (response.ok) {
@@ -237,6 +291,10 @@ export default function Home() {
       toast.error('上传错误');
     } finally {
       setUploading(false);
+      setUploadProgress(0);
+      setUploadFileIndex(0);
+      setUploadFileTotal(0);
+      setUploadFileName('');
     }
   };
 
@@ -524,7 +582,13 @@ export default function Home() {
           style={{ minHeight: calculateMinHeight() }} // 动态设置最小高度
         >
           <div className="flex flex-wrap gap-3 min-h-[240px]">
-            <LoadingOverlay loading={uploading} />
+            <LoadingOverlay
+              loading={uploading}
+              progress={UPLOAD_PROGRESS_ENABLED ? uploadProgress : undefined}
+              current={uploadFileIndex}
+              total={uploadFileTotal}
+              fileName={uploadFileName}
+            />
             {selectedFiles.map((file, index) => (
               <div key={index} className="relative rounded-2xl w-44 h-48 ring-offset-2 ring-2  mx-3 my-3 flex flex-col items-center">
                 <div className="relative w-36 h-36 " onClick={() => handleImageClick(index)}>
@@ -562,7 +626,7 @@ export default function Home() {
                     <FontAwesomeIcon icon={faTrashAlt} />
                   </button>
                   <button
-                    className="bg-green-500 text-white rounded-full w-6 h-6 flex items-center justify-center cursor-pointer mx-2"
+                    className={`bg-green-500 text-white rounded-full w-6 h-6 flex items-center justify-center cursor-pointer mx-2 ${uploading ? 'pointer-events-none opacity-50' : ''}`}
 
                     onClick={() => handleUpload(file)}
                   >
